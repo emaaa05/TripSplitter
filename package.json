@@ -1,0 +1,16 @@
+{
+  "name": "tripsplitter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MVP web local para registrar y liquidar gastos de viajes grupales",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "jose": "^6.1.0"
+  }
+}
