@@ -35,6 +35,15 @@ test('database migration upgrades legacy trip invitation codes and member owners
   });
   const legacyDb = new DatabaseSync(dbPath);
   legacyDb.exec(`
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      password_salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      token_version INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
     CREATE TABLE trips (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -45,22 +54,35 @@ test('database migration upgrades legacy trip invitation codes and member owners
       id TEXT PRIMARY KEY,
       trip_id TEXT NOT NULL REFERENCES trips(id),
       name TEXT NOT NULL,
+      user_id TEXT REFERENCES users(id),
       created_at TEXT NOT NULL,
       UNIQUE (trip_id, name)
     );
+    INSERT INTO users (id, display_name, email, password_salt, password_hash, created_at)
+      VALUES
+        ('legacy-owner', 'Dueño anterior', 'owner@example.test', 'salt', 'hash', '2026-01-01'),
+        ('later-member', 'Integrante posterior', 'later@example.test', 'salt', 'hash', '2026-01-02');
     INSERT INTO trips (id, name, currency, created_at)
       VALUES ('legacy-trip', 'Viaje anterior', 'ARS', '2026-01-01');
-    INSERT INTO members (id, trip_id, name, created_at)
-      VALUES ('legacy-member', 'legacy-trip', 'Integrante anterior', '2026-01-01');
+    INSERT INTO members (id, trip_id, name, user_id, created_at)
+      VALUES
+        ('legacy-member', 'legacy-trip', 'Dueño anterior', 'legacy-owner', '2026-01-01'),
+        ('later-member', 'legacy-trip', 'Integrante posterior', 'later-member', '2026-01-02');
   `);
   legacyDb.close();
 
   const db = createDatabase(dbPath);
   const trip = db.prepare('SELECT invite_code FROM trips WHERE id = ?').get('legacy-trip');
+  const tripColumns = db.prepare('PRAGMA table_info(trips)').all();
   const memberColumns = db.prepare('PRAGMA table_info(members)').all();
   assert.match(trip.invite_code, /^[A-F0-9]{32}$/);
+  assert.ok(tripColumns.some((column) => column.name === 'created_by_user_id'));
+  assert.equal(
+    db.prepare('SELECT created_by_user_id FROM trips WHERE id = ?').get('legacy-trip').created_by_user_id,
+    'legacy-owner'
+  );
   assert.ok(memberColumns.some((column) => column.name === 'user_id'));
-  assert.equal(db.prepare('SELECT user_id FROM members WHERE id = ?').get('legacy-member').user_id, null);
+  assert.equal(db.prepare('SELECT user_id FROM members WHERE id = ?').get('legacy-member').user_id, 'legacy-owner');
   db.close();
 });
 
@@ -173,6 +195,7 @@ test('authenticated API isolates trips, revokes sessions, and derives the payer 
   const anaMemberId = createdTrip.data.current_member_id;
   assert.equal(createdTrip.data.members.length, 2);
   assert.equal(createdTrip.data.members.filter((member) => member.id === anaMemberId).length, 1);
+  assert.equal(createdTrip.data.trip.can_delete, 1);
   assert.match(createdTrip.data.trip.invite_code, /^[A-F0-9]{32}$/);
 
   const brunoTripsBeforeJoin = await request('/api/trips', { token: brunoToken });
@@ -185,6 +208,7 @@ test('authenticated API isolates trips, revokes sessions, and derives the payer 
     body: { invite_code: createdTrip.data.trip.invite_code }
   });
   assert.equal(joined.response.status, 200);
+  assert.equal(joined.data.trip.can_delete, 0);
   const brunoMemberId = joined.data.current_member_id;
   assert.notEqual(brunoMemberId, anaMemberId);
 
@@ -276,6 +300,27 @@ test('authenticated API isolates trips, revokes sessions, and derives the payer 
   });
   assert.equal(aiResponse.response.status, 503);
   assert.equal(aiResponse.data.fallback_manual, true);
+
+  const forbiddenDelete = await request(`/api/trips/${tripId}`, {
+    method: 'DELETE',
+    token: brunoToken
+  });
+  assert.equal(forbiddenDelete.response.status, 403);
+  const preservedTrip = await request(`/api/trips/${tripId}`, { token: anaToken });
+  assert.equal(preservedTrip.response.status, 200);
+
+  const deletedTrip = await request(`/api/trips/${tripId}`, {
+    method: 'DELETE',
+    token: anaToken
+  });
+  assert.equal(deletedTrip.response.status, 200);
+  assert.deepEqual(deletedTrip.data, { status: 'deleted' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM trips WHERE id = ?').get(tripId).count, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM members WHERE trip_id = ?').get(tripId).count, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM expenses WHERE trip_id = ?').get(tripId).count, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM expense_shares').get().count, 0);
+  const removedTripAccess = await request(`/api/trips/${tripId}`, { token: anaToken });
+  assert.equal(removedTripAccess.response.status, 404);
 
   const logout = await request('/api/auth/logout', { method: 'POST', token: anaToken });
   assert.equal(logout.response.status, 200);

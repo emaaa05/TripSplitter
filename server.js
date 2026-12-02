@@ -235,7 +235,8 @@ function createDatabase(dbPath) {
       name TEXT NOT NULL CHECK (length(name) BETWEEN 2 AND 80),
       currency TEXT NOT NULL CHECK (currency IN ('ARS', 'USD', 'EUR')),
       invite_code TEXT,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS members (
       id TEXT PRIMARY KEY,
@@ -269,9 +270,20 @@ function createDatabase(dbPath) {
   if (!rawDb.prepare('PRAGMA table_info(members)').all().some((column) => column.name === 'user_id')) {
     rawDb.exec('ALTER TABLE members ADD COLUMN user_id TEXT REFERENCES users(id)');
   }
+  if (!rawDb.prepare('PRAGMA table_info(trips)').all().some((column) => column.name === 'created_by_user_id')) {
+    rawDb.exec('ALTER TABLE trips ADD COLUMN created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL');
+  }
   rawDb.exec(`
     UPDATE trips SET invite_code = upper(hex(randomblob(16)))
       WHERE invite_code IS NULL OR length(invite_code) != 32;
+    UPDATE trips
+      SET created_by_user_id = (
+        SELECT user_id FROM members
+        WHERE members.trip_id = trips.id AND user_id IS NOT NULL
+        ORDER BY created_at, id
+        LIMIT 1
+      )
+      WHERE created_by_user_id IS NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_invite_code ON trips(invite_code);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_members_trip_user ON members(trip_id, user_id)
       WHERE user_id IS NOT NULL;
@@ -486,7 +498,8 @@ function seedDemoData(db) {
 async function listTrips(db, userId) {
   return db.all(`
     SELECT t.id, t.name, t.currency, t.invite_code, mine.id AS current_member_id,
-           COUNT(m.id) AS member_count
+           COUNT(m.id) AS member_count,
+           CASE WHEN t.created_by_user_id = mine.user_id THEN 1 ELSE 0 END AS can_delete
     FROM trips t
     JOIN members mine ON mine.trip_id = t.id AND mine.user_id = ?
     LEFT JOIN members m ON m.trip_id = t.id
@@ -502,7 +515,11 @@ async function getMemberId(db, tripId, userId) {
 
 async function getTripOverview(db, tripId, userId) {
   const currentMemberId = await getMemberId(db, tripId, userId);
-  const trip = await db.get('SELECT id, name, currency, invite_code, created_at FROM trips WHERE id = ?', [tripId]);
+  const trip = await db.get(`
+    SELECT id, name, currency, invite_code, created_at,
+           CASE WHEN created_by_user_id = ? THEN 1 ELSE 0 END AS can_delete
+    FROM trips WHERE id = ?
+  `, [userId, tripId]);
   if (!trip) throw new HttpError(404, 'TRIP_NOT_FOUND', 'No encontramos ese viaje.');
 
   const members = (await db.all('SELECT id, name FROM members WHERE trip_id = ? ORDER BY created_at, name', [tripId]))
@@ -702,8 +719,11 @@ async function createTrip(db, body, user) {
   const inviteCode = crypto.randomBytes(16).toString('hex').toUpperCase();
   const now = new Date().toISOString();
   await db.transaction(async (tx) => {
-    await tx.run('INSERT INTO trips (id, name, currency, invite_code, created_at) VALUES (?, ?, ?, ?, ?)', [
-      id, name, currency, inviteCode, now
+    await tx.run(`
+      INSERT INTO trips (id, name, currency, invite_code, created_at, created_by_user_id)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `, [
+      id, name, currency, inviteCode, now, user.id
     ]);
     for (const memberName of names) {
       const owner = memberName.toLocaleLowerCase('es') === ownerName;
@@ -713,6 +733,24 @@ async function createTrip(db, body, user) {
     }
   });
   return getTripOverview(db, id, user.id);
+}
+
+async function deleteTrip(db, tripId, userId) {
+  const trip = await db.get('SELECT id, created_by_user_id FROM trips WHERE id = ?', [tripId]);
+  if (!trip) throw new HttpError(404, 'TRIP_NOT_FOUND', 'No encontramos ese viaje.');
+  if (trip.created_by_user_id !== userId) {
+    throw new HttpError(403, 'TRIP_DELETE_FORBIDDEN', 'Solo quien creó el viaje puede eliminarlo.');
+  }
+
+  await db.transaction(async (tx) => {
+    await tx.run(`
+      DELETE FROM expense_shares
+      WHERE expense_id IN (SELECT id FROM expenses WHERE trip_id = ?)
+    `, [tripId]);
+    await tx.run('DELETE FROM expenses WHERE trip_id = ?', [tripId]);
+    await tx.run('DELETE FROM members WHERE trip_id = ?', [tripId]);
+    await tx.run('DELETE FROM trips WHERE id = ? AND created_by_user_id = ?', [tripId, userId]);
+  });
 }
 
 async function joinTrip(db, body, user) {
@@ -1023,6 +1061,10 @@ function createServer(options) {
       const tripMatch = url.pathname.match(/^\/api\/trips\/([a-z0-9-]+)$/i);
       if (req.method === 'GET' && tripMatch) {
         return sendJson(res, 200, await getTripOverview(db, tripMatch[1], user.id));
+      }
+      if (req.method === 'DELETE' && tripMatch) {
+        await deleteTrip(db, tripMatch[1], user.id);
+        return sendJson(res, 200, { status: 'deleted' });
       }
       const expenseMatch = url.pathname.match(/^\/api\/trips\/([a-z0-9-]+)\/expenses$/i);
       if (req.method === 'POST' && expenseMatch) {

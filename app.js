@@ -64,6 +64,7 @@ const elements = {
   tripOwnerName: document.getElementById('tripOwnerName'),
   tripFormError: document.getElementById('tripFormError'),
   joinTripButton: document.getElementById('joinTripButton'),
+  deleteTripButton: document.getElementById('deleteTripButton'),
   emptyCreateTripButton: document.getElementById('emptyCreateTripButton'),
   emptyJoinTripButton: document.getElementById('emptyJoinTripButton'),
   joinTripDialog: document.getElementById('joinTripDialog'),
@@ -389,6 +390,7 @@ function showTripsHome() {
   elements.homeView.hidden = false;
   elements.tripView.hidden = true;
   elements.myTripsButton.hidden = true;
+  elements.deleteTripButton.hidden = true;
   elements.noTripsPanel.hidden = trips.length > 0;
   elements.tripCards.hidden = trips.length === 0;
   elements.tripInviteCode.hidden = true;
@@ -419,6 +421,7 @@ async function loadTrip(tripId) {
   elements.homeView.hidden = true;
   elements.tripView.hidden = false;
   elements.myTripsButton.hidden = false;
+  elements.deleteTripButton.hidden = !state.trip.can_delete;
   elements.tripContent.hidden = false;
   elements.tripSelect.value = tripId;
   elements.tripInviteCode.textContent = `Código para invitar: ${state.trip.invite_code}`;
@@ -451,6 +454,33 @@ elements.myTripsButton.addEventListener('click', async () => {
     await loadTrips();
   } catch (error) {
     setError(elements.homeError, error.message);
+  }
+});
+
+elements.deleteTripButton.addEventListener('click', async () => {
+  if (!state || !state.trip.can_delete) return;
+  const tripId = currentTripId;
+  const tripName = state.trip.name;
+  const confirmed = window.confirm(
+    `¿Eliminar definitivamente “${tripName}”? Se borrarán sus integrantes y todos sus gastos. Esta acción no se puede deshacer.`
+  );
+  if (!confirmed) return;
+
+  elements.deleteTripButton.disabled = true;
+  try {
+    await requestJson(`/api/trips/${encodeURIComponent(tripId)}`, { method: 'DELETE' });
+    trips = trips.filter((trip) => trip.id !== tripId);
+    renderTripCards();
+    showTripsHome();
+    try {
+      await loadTrips();
+    } catch (error) {
+      setError(elements.homeError, `El viaje se eliminó, pero no se pudo actualizar la lista: ${error.message}`);
+    }
+  } catch (error) {
+    setError(elements.formError, error.message);
+  } finally {
+    elements.deleteTripButton.disabled = false;
   }
 });
 

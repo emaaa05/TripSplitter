@@ -57,6 +57,7 @@ textarea { min-height: 74px; padding: 10px 11px; resize: vertical; }
 select:focus, input:focus, textarea:focus { border-color: #7aa38a; box-shadow: 0 0 0 3px rgba(83, 135, 101, .12); }
 .trip-picker select { min-width: 0; flex: 1; font-weight: 600; }
 .trip-picker .picker-row { flex-wrap: wrap; }
+.trip-delete-action { display: flex; justify-content: flex-end; margin-top: 8px; }
 .invite-code { margin: 8px 0 0; color: var(--muted); font-size: 11px; }
 .invite-code { font-weight: 700; }
 .no-trips-panel { max-width: 600px; margin: 0 auto 24px; text-align: center; }
@@ -76,6 +77,8 @@ select:focus, input:focus, textarea:focus { border-color: #7aa38a; box-shadow: 0
 .button:disabled { opacity: .6; cursor: wait; transform: none; }
 .button-secondary { flex: 0 0 auto; background: #fff; border-color: var(--line); color: var(--ink); }
 .button-secondary:hover { background: #f8faf7; }
+.button-danger { flex: 0 0 auto; background: #fff7f5; border-color: #f0d0cc; color: var(--red); }
+.button-danger:hover { background: #fae9e6; }
 .button-primary { background: var(--green); color: #fff; }
 .button-primary:hover { background: var(--green-dark); }
 .button-ai { width: 100%; background: var(--green-soft); color: var(--green-dark); }
