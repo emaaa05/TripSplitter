@@ -17,6 +17,7 @@
       </a>
       <div class="environment-pill"><span class="status-dot"></span> MVP local · datos en este equipo</div>
       <div id="accountControls" class="account-controls" hidden>
+        <button id="myTripsButton" class="button button-secondary" type="button" hidden>Mis viajes</button>
         <span id="accountName"></span>
         <button id="logoutButton" class="button button-secondary" type="button">Cerrar sesión</button>
       </div>
@@ -47,161 +48,178 @@
     </section>
 
     <main id="appMain" hidden>
-      <section class="page-heading">
-        <div>
-          <p class="eyebrow">GASTOS COMPARTIDOS, SIN CUENTAS CONFUSAS</p>
-          <h1>El viaje se disfruta.<br><span>Las cuentas también.</span></h1>
-          <p class="subtitle">Registrá gastos, revisá el balance y encontrá una forma simple de saldar las deudas.</p>
-        </div>
-        <div class="trip-picker">
-          <label for="tripSelect">Viaje activo</label>
-          <div class="picker-row">
-            <select id="tripSelect" aria-label="Seleccionar viaje"></select>
-            <button id="newTripButton" class="button button-secondary" type="button">＋ Crear viaje</button>
-            <button id="joinTripButton" class="button button-secondary" type="button">Unirme</button>
+      <section id="homeView" hidden>
+        <div class="page-heading home-heading">
+          <div>
+            <p class="eyebrow">TUS VIAJES</p>
+            <h1>Mis viajes</h1>
+            <p class="subtitle">Elegí un viaje para ver sus gastos y balances, o creá uno nuevo.</p>
           </div>
-          <p id="tripInviteCode" class="invite-code" hidden></p>
+          <div class="home-actions">
+            <button id="homeCreateTripButton" class="button button-primary" type="button">＋ Crear viaje</button>
+            <button id="homeJoinTripButton" class="button button-secondary" type="button">Unirme a un viaje</button>
+          </div>
         </div>
+        <p id="homeError" class="form-error" role="alert" hidden></p>
+        <section id="noTripsPanel" class="panel no-trips-panel" hidden>
+          <h2>Todavía no tenés viajes</h2>
+          <p>Creá un viaje nuevo o uníte con el código que te compartió otra persona.</p>
+          <div class="form-actions">
+            <button id="emptyCreateTripButton" class="button button-primary" type="button">Crear un viaje</button>
+            <button id="emptyJoinTripButton" class="button button-secondary" type="button">Ingresar código</button>
+          </div>
+        </section>
+        <div id="tripCards" class="trip-cards"></div>
       </section>
 
-      <section id="noTripsPanel" class="panel no-trips-panel" hidden>
-        <h2>Todavía no tenés viajes</h2>
-        <p>Creá un viaje nuevo o uníte con el código que te compartió otra persona.</p>
-        <div class="form-actions">
-          <button id="emptyCreateTripButton" class="button button-primary" type="button">Crear un viaje</button>
-          <button id="emptyJoinTripButton" class="button button-secondary" type="button">Ingresar código</button>
+      <div id="tripView" hidden>
+        <section class="page-heading">
+          <div>
+            <p class="eyebrow">GASTOS COMPARTIDOS, SIN CUENTAS CONFUSAS</p>
+            <h1>El viaje se disfruta.<br><span>Las cuentas también.</span></h1>
+            <p class="subtitle">Registrá gastos, revisá el balance y encontrá una forma simple de saldar las deudas.</p>
+          </div>
+          <div class="trip-picker">
+            <label for="tripSelect">Viaje activo</label>
+            <div class="picker-row">
+              <select id="tripSelect" aria-label="Seleccionar viaje"></select>
+              <button id="newTripButton" class="button button-secondary" type="button">＋ Crear viaje</button>
+              <button id="joinTripButton" class="button button-secondary" type="button">Unirme</button>
+            </div>
+            <p id="tripInviteCode" class="invite-code" hidden></p>
+          </div>
+        </section>
+
+        <div id="tripContent">
+          <section class="summary-grid" aria-label="Resumen del viaje">
+            <article class="summary-card">
+              <span class="summary-label">Gastos registrados</span>
+              <strong id="totalSpent" class="summary-value">—</strong>
+              <span id="expenseCount" class="summary-footnote">—</span>
+            </article>
+            <article class="summary-card balance-card">
+              <div class="balance-heading">
+                <span class="summary-label">Mi balance</span>
+                <span id="currentMemberName" class="member-select"></span>
+              </div>
+              <strong id="myBalance" class="summary-value">—</strong>
+              <span id="myBalanceCaption" class="summary-footnote">—</span>
+            </article>
+            <article class="summary-card">
+              <span class="summary-label">Pagos para saldar</span>
+              <strong id="settlementCount" class="summary-value">—</strong>
+              <span class="summary-footnote">Transferencias sugeridas</span>
+            </article>
+          </section>
+
+          <div class="content-grid">
+            <div class="main-column">
+              <section class="panel settlement-panel">
+                <div class="section-heading">
+                  <div>
+                    <p class="eyebrow">CIERRE SIMPLE</p>
+                    <h2>Cómo saldar las cuentas</h2>
+                  </div>
+                  <span class="section-icon" aria-hidden="true">↗</span>
+                </div>
+                <p class="section-intro">Propuesta calculada a partir de los saldos netos. No se realizan transferencias desde la app.</p>
+                <ul id="settlementList" class="settlement-list"></ul>
+              </section>
+
+              <section class="panel members-panel">
+                <div class="section-heading compact-heading">
+                  <div>
+                    <p class="eyebrow">TRANSPARENCIA</p>
+                    <h2>Balance del grupo</h2>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Integrante</th><th>Pagó</th><th>Consumió</th><th>Balance neto</th></tr></thead>
+                    <tbody id="memberTable"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section class="panel expenses-panel">
+                <div class="section-heading compact-heading">
+                  <div>
+                    <p class="eyebrow">MOVIMIENTOS</p>
+                    <h2>Últimos gastos</h2>
+                  </div>
+                  <span id="historyCount" class="muted-count"></span>
+                </div>
+                <ul id="expenseList" class="expense-list"></ul>
+              </section>
+            </div>
+
+            <aside class="panel entry-panel">
+              <div class="section-heading">
+                <div>
+                  <p class="eyebrow">NUEVO MOVIMIENTO</p>
+                  <h2>Cargar un gasto</h2>
+                </div>
+                <span class="section-icon" aria-hidden="true">＋</span>
+              </div>
+              <div class="ai-box">
+                <label for="aiText">¿Querés empezar con una frase?</label>
+                <textarea id="aiText" rows="2" maxlength="1000" placeholder="Ej.: Gasté 4500 pesos en combustible"></textarea>
+                <button id="parseAiButton" class="button button-ai" type="button">✦ Interpretar con IA</button>
+                <p id="aiStatus" class="inline-status" role="status" aria-live="polite">La IA es opcional; también podés completar el formulario.</p>
+              </div>
+
+              <form id="expenseForm" novalidate>
+                <div class="form-field">
+                  <label for="concept">Concepto</label>
+                  <input id="concept" name="concept" maxlength="100" placeholder="Ej.: Combustible" required>
+                </div>
+                <div class="form-row">
+                  <div class="form-field">
+                    <label for="amount">Importe</label>
+                    <input id="amount" name="amount" inputmode="decimal" placeholder="0,00" required>
+                  </div>
+                  <div class="form-field currency-field">
+                    <label for="currency">Moneda</label>
+                    <select id="currency" name="currency">
+                      <option value="ARS">ARS</option>
+                      <option value="USD">USD</option>
+                      <option value="EUR">EUR</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="exchangeRateWrap" class="form-field exchange-field" hidden>
+                  <label id="exchangeRateLabel" for="exchangeRate">Cotización manual</label>
+                  <input id="exchangeRate" name="exchangeRate" inputmode="decimal" value="1" placeholder="1">
+                  <span class="field-help">Unidades de la moneda del viaje por cada unidad del gasto.</span>
+                </div>
+                <div class="form-field payer-field">
+                  <span class="field-label">¿Quién pagó?</span>
+                  <strong id="payerName"></strong>
+                  <span class="field-help">Se toma de tu cuenta; no se puede cambiar por otro integrante.</span>
+                </div>
+                <fieldset class="participant-fieldset">
+                  <legend>¿Quiénes comparten este gasto?</legend>
+                  <div id="participantList" class="participant-list"></div>
+                </fieldset>
+                <div class="form-field">
+                  <label for="splitMode">Cómo dividir</label>
+                  <select id="splitMode" name="splitMode">
+                    <option value="equal">En partes iguales</option>
+                    <option value="manual">Importes manuales</option>
+                  </select>
+                </div>
+                <div id="manualShares" class="manual-shares" hidden></div>
+                <p id="baseAmountPreview" class="base-preview"></p>
+                <p id="formError" class="form-error" role="alert" hidden></p>
+                <div class="form-actions">
+                  <button id="clearExpenseButton" class="button button-secondary" type="button">Limpiar</button>
+                  <button id="saveExpenseButton" class="button button-primary" type="submit">Guardar gasto</button>
+                </div>
+              </form>
+            </aside>
+          </div>
+          <p class="local-notice">Prototipo educativo. La aplicación calcula saldos, pero no inicia ni procesa transferencias.</p>
         </div>
-      </section>
-
-      <div id="tripContent">
-      <section class="summary-grid" aria-label="Resumen del viaje">
-        <article class="summary-card">
-          <span class="summary-label">Gastos registrados</span>
-          <strong id="totalSpent" class="summary-value">—</strong>
-          <span id="expenseCount" class="summary-footnote">—</span>
-        </article>
-        <article class="summary-card balance-card">
-          <div class="balance-heading">
-            <span class="summary-label">Mi balance</span>
-            <span id="currentMemberName" class="member-select"></span>
-          </div>
-          <strong id="myBalance" class="summary-value">—</strong>
-          <span id="myBalanceCaption" class="summary-footnote">—</span>
-        </article>
-        <article class="summary-card">
-          <span class="summary-label">Pagos para saldar</span>
-          <strong id="settlementCount" class="summary-value">—</strong>
-          <span class="summary-footnote">Transferencias sugeridas</span>
-        </article>
-      </section>
-
-      <div class="content-grid">
-        <div class="main-column">
-          <section class="panel settlement-panel">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">CIERRE SIMPLE</p>
-                <h2>Cómo saldar las cuentas</h2>
-              </div>
-              <span class="section-icon" aria-hidden="true">↗</span>
-            </div>
-            <p class="section-intro">Propuesta calculada a partir de los saldos netos. No se realizan transferencias desde la app.</p>
-            <ul id="settlementList" class="settlement-list"></ul>
-          </section>
-
-          <section class="panel members-panel">
-            <div class="section-heading compact-heading">
-              <div>
-                <p class="eyebrow">TRANSPARENCIA</p>
-                <h2>Balance del grupo</h2>
-              </div>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Integrante</th><th>Pagó</th><th>Consumió</th><th>Balance neto</th></tr></thead>
-                <tbody id="memberTable"></tbody>
-              </table>
-            </div>
-          </section>
-
-          <section class="panel expenses-panel">
-            <div class="section-heading compact-heading">
-              <div>
-                <p class="eyebrow">MOVIMIENTOS</p>
-                <h2>Últimos gastos</h2>
-              </div>
-              <span id="historyCount" class="muted-count"></span>
-            </div>
-            <ul id="expenseList" class="expense-list"></ul>
-          </section>
-        </div>
-
-        <aside class="panel entry-panel">
-          <div class="section-heading">
-            <div>
-              <p class="eyebrow">NUEVO MOVIMIENTO</p>
-              <h2>Cargar un gasto</h2>
-            </div>
-            <span class="section-icon" aria-hidden="true">＋</span>
-          </div>
-          <div class="ai-box">
-            <label for="aiText">¿Querés empezar con una frase?</label>
-            <textarea id="aiText" rows="2" maxlength="1000" placeholder="Ej.: Gasté 4500 pesos en combustible"></textarea>
-            <button id="parseAiButton" class="button button-ai" type="button">✦ Interpretar con IA</button>
-            <p id="aiStatus" class="inline-status" role="status" aria-live="polite">La IA es opcional; también podés completar el formulario.</p>
-          </div>
-
-          <form id="expenseForm" novalidate>
-            <div class="form-field">
-              <label for="concept">Concepto</label>
-              <input id="concept" name="concept" maxlength="100" placeholder="Ej.: Combustible" required>
-            </div>
-            <div class="form-row">
-              <div class="form-field">
-                <label for="amount">Importe</label>
-                <input id="amount" name="amount" inputmode="decimal" placeholder="0,00" required>
-              </div>
-              <div class="form-field currency-field">
-                <label for="currency">Moneda</label>
-                <select id="currency" name="currency">
-                  <option value="ARS">ARS</option>
-                  <option value="USD">USD</option>
-                  <option value="EUR">EUR</option>
-                </select>
-              </div>
-            </div>
-            <div id="exchangeRateWrap" class="form-field exchange-field" hidden>
-              <label id="exchangeRateLabel" for="exchangeRate">Cotización manual</label>
-              <input id="exchangeRate" name="exchangeRate" inputmode="decimal" value="1" placeholder="1">
-              <span class="field-help">Unidades de la moneda del viaje por cada unidad del gasto.</span>
-            </div>
-            <div class="form-field payer-field">
-              <span class="field-label">¿Quién pagó?</span>
-              <strong id="payerName"></strong>
-              <span class="field-help">Se toma de tu cuenta; no se puede cambiar por otro integrante.</span>
-            </div>
-            <fieldset class="participant-fieldset">
-              <legend>¿Quiénes comparten este gasto?</legend>
-              <div id="participantList" class="participant-list"></div>
-            </fieldset>
-            <div class="form-field">
-              <label for="splitMode">Cómo dividir</label>
-              <select id="splitMode" name="splitMode">
-                <option value="equal">En partes iguales</option>
-                <option value="manual">Importes manuales</option>
-              </select>
-            </div>
-            <div id="manualShares" class="manual-shares" hidden></div>
-            <p id="baseAmountPreview" class="base-preview"></p>
-            <p id="formError" class="form-error" role="alert" hidden></p>
-            <div class="form-actions">
-              <button id="clearExpenseButton" class="button button-secondary" type="button">Limpiar</button>
-              <button id="saveExpenseButton" class="button button-primary" type="submit">Guardar gasto</button>
-            </div>
-          </form>
-        </aside>
-      </div>
-      <p class="local-notice">Prototipo educativo. La aplicación calcula saldos, pero no inicia ni procesa transferencias.</p>
       </div>
     </main>
     <footer><span>TripSplitter</span><span>Organización clara para compartir mejor el viaje.</span></footer>
@@ -226,9 +244,10 @@
         </select>
       </div>
       <div class="form-field">
-        <label for="tripMembers">Integrantes</label>
-        <textarea id="tripMembers" rows="3" placeholder="Emanuel, Lucía, Tomás" required></textarea>
-        <span class="field-help">Escribí entre 2 y 20 nombres, separados por comas o saltos de línea.</span>
+        <label for="tripMembers">Otros integrantes</label>
+        <span class="field-help">Tu cuenta (<strong id="tripOwnerName"></strong>) se agrega automáticamente. No la incluyas acá.</span>
+        <textarea id="tripMembers" rows="3" placeholder="Lucía, Tomás" required></textarea>
+        <span class="field-help">Escribí entre 1 y 19 nombres, separados por comas o saltos de línea.</span>
       </div>
       <p id="tripFormError" class="form-error" role="alert" hidden></p>
       <button class="button button-primary button-full" type="submit">Crear viaje</button>

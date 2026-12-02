@@ -15,7 +15,14 @@ const elements = {
   accountControls: document.getElementById('accountControls'),
   accountName: document.getElementById('accountName'),
   logoutButton: document.getElementById('logoutButton'),
+  myTripsButton: document.getElementById('myTripsButton'),
   appMain: document.getElementById('appMain'),
+  homeView: document.getElementById('homeView'),
+  homeError: document.getElementById('homeError'),
+  tripCards: document.getElementById('tripCards'),
+  homeCreateTripButton: document.getElementById('homeCreateTripButton'),
+  homeJoinTripButton: document.getElementById('homeJoinTripButton'),
+  tripView: document.getElementById('tripView'),
   tripSelect: document.getElementById('tripSelect'),
   currentMemberName: document.getElementById('currentMemberName'),
   tripContent: document.getElementById('tripContent'),
@@ -54,6 +61,7 @@ const elements = {
   tripName: document.getElementById('tripName'),
   tripCurrency: document.getElementById('tripCurrency'),
   tripMembers: document.getElementById('tripMembers'),
+  tripOwnerName: document.getElementById('tripOwnerName'),
   tripFormError: document.getElementById('tripFormError'),
   joinTripButton: document.getElementById('joinTripButton'),
   emptyCreateTripButton: document.getElementById('emptyCreateTripButton'),
@@ -350,6 +358,43 @@ function renderFormOptions() {
   updateCurrency();
 }
 
+function renderTripCards() {
+  const cards = document.createDocumentFragment();
+  for (const trip of trips) {
+    const card = makeElement('article', 'trip-card');
+    const details = makeElement('div', 'trip-card-details');
+    details.append(
+      makeElement('h2', '', trip.name),
+      makeElement('p', '', `${trip.member_count} integrantes · ${trip.currency}`)
+    );
+    const openButton = makeElement('button', 'button button-secondary', 'Abrir viaje');
+    openButton.type = 'button';
+    openButton.addEventListener('click', async () => {
+      try {
+        await loadTrip(trip.id);
+        setError(elements.homeError, '');
+      } catch (error) {
+        setError(elements.homeError, error.message);
+      }
+    });
+    card.append(details, openButton);
+    cards.append(card);
+  }
+  elements.tripCards.replaceChildren(cards);
+}
+
+function showTripsHome() {
+  currentTripId = null;
+  state = null;
+  elements.homeView.hidden = false;
+  elements.tripView.hidden = true;
+  elements.myTripsButton.hidden = true;
+  elements.noTripsPanel.hidden = trips.length > 0;
+  elements.tripCards.hidden = trips.length === 0;
+  elements.tripInviteCode.hidden = true;
+  setError(elements.homeError, '');
+}
+
 async function loadTrips(preferredTripId) {
   const result = await requestJson('/api/trips');
   trips = result.trips;
@@ -360,25 +405,22 @@ async function loadTrips(preferredTripId) {
     option.textContent = `${trip.name} · ${trip.member_count} integrantes`;
     elements.tripSelect.append(option);
   }
-  const nextId = preferredTripId || currentTripId || (trips[0] && trips[0].id);
-  if (!nextId) {
-    currentTripId = null;
-    state = null;
-    elements.tripContent.hidden = true;
-    elements.noTripsPanel.hidden = false;
-    elements.tripInviteCode.hidden = true;
+  renderTripCards();
+  if (!preferredTripId) {
+    showTripsHome();
     return;
   }
-  elements.tripContent.hidden = false;
-  elements.noTripsPanel.hidden = true;
-  currentTripId = nextId;
-  elements.tripSelect.value = nextId;
-  await loadTrip(nextId);
+  await loadTrip(preferredTripId);
 }
 
 async function loadTrip(tripId) {
   state = await requestJson(`/api/trips/${encodeURIComponent(tripId)}`);
   currentTripId = tripId;
+  elements.homeView.hidden = true;
+  elements.tripView.hidden = false;
+  elements.myTripsButton.hidden = false;
+  elements.tripContent.hidden = false;
+  elements.tripSelect.value = tripId;
   elements.tripInviteCode.textContent = `Código para invitar: ${state.trip.invite_code}`;
   elements.tripInviteCode.hidden = false;
   renderFormOptions();
@@ -401,6 +443,14 @@ elements.tripSelect.addEventListener('change', async () => {
     setStatus(elements.aiStatus, 'La IA es opcional; también podés completar el formulario.', '');
   } catch (error) {
     setError(elements.formError, error.message);
+  }
+});
+
+elements.myTripsButton.addEventListener('click', async () => {
+  try {
+    await loadTrips();
+  } catch (error) {
+    setError(elements.homeError, error.message);
   }
 });
 
@@ -488,12 +538,16 @@ elements.clearExpenseButton.addEventListener('click', () => {
   elements.concept.focus();
 });
 
-elements.newTripButton.addEventListener('click', () => {
+function openNewTripDialog() {
   setError(elements.tripFormError, '');
   elements.newTripForm.reset();
+  elements.tripOwnerName.textContent = currentUser.name;
   elements.newTripDialog.showModal();
   elements.tripName.focus();
-});
+}
+
+elements.newTripButton.addEventListener('click', openNewTripDialog);
+elements.homeCreateTripButton.addEventListener('click', openNewTripDialog);
 
 elements.closeTripDialog.addEventListener('click', () => elements.newTripDialog.close());
 elements.newTripDialog.addEventListener('click', (event) => {
@@ -599,6 +653,7 @@ function openJoinTripDialog() {
 }
 
 elements.joinTripButton.addEventListener('click', openJoinTripDialog);
+elements.homeJoinTripButton.addEventListener('click', openJoinTripDialog);
 elements.emptyJoinTripButton.addEventListener('click', openJoinTripDialog);
 elements.emptyCreateTripButton.addEventListener('click', () => elements.newTripButton.click());
 elements.closeJoinTripDialog.addEventListener('click', () => elements.joinTripDialog.close());

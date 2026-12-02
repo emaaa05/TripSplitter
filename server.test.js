@@ -166,11 +166,13 @@ test('authenticated API isolates trips, revokes sessions, and derives the payer 
   const createdTrip = await request('/api/trips', {
     method: 'POST',
     token: anaToken,
-    body: { name: 'Viaje compartido', currency: 'ARS', members: ['Ana', 'Bruno'] }
+    body: { name: 'Viaje compartido', currency: 'ARS', members: ['Bruno'] }
   });
   assert.equal(createdTrip.response.status, 201);
   const tripId = createdTrip.data.trip.id;
   const anaMemberId = createdTrip.data.current_member_id;
+  assert.equal(createdTrip.data.members.length, 2);
+  assert.equal(createdTrip.data.members.filter((member) => member.id === anaMemberId).length, 1);
   assert.match(createdTrip.data.trip.invite_code, /^[A-F0-9]{32}$/);
 
   const brunoTripsBeforeJoin = await request('/api/trips', { token: brunoToken });

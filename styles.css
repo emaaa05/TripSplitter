@@ -62,6 +62,12 @@ select:focus, input:focus, textarea:focus { border-color: #7aa38a; box-shadow: 0
 .no-trips-panel { max-width: 600px; margin: 0 auto 24px; text-align: center; }
 .no-trips-panel p { margin: 8px 0 15px; color: var(--muted); font-size: 13px; }
 .no-trips-panel .form-actions { justify-content: center; }
+.home-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.trip-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 13px; padding-bottom: 24px; }
+.trip-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 108px; padding: 18px; border: 1px solid var(--line); border-radius: 15px; background: var(--white); box-shadow: var(--shadow); }
+.trip-card-details h2 { margin: 0 0 6px; font-size: 17px; }
+.trip-card-details p { margin: 0; color: var(--muted); font-size: 12px; }
+.trip-card .button { flex: 0 0 auto; }
 .field-label { display: block; margin-bottom: 6px; color: #526058; font-size: 11px; font-weight: 700; }
 .payer-field strong { display: block; padding: 10px 11px; border: 1px solid #edf1ed; border-radius: 9px; background: #f8faf7; font-size: 12px; }
 
@@ -168,6 +174,8 @@ footer span:first-child { color: var(--green); font-weight: 800; }
   .account-controls { width: 100%; justify-content: space-between; }
   .account-controls .button { min-height: 34px; }
   .page-heading { padding-top: 28px; }
+  .home-actions { width: 100%; }
+  .trip-card { align-items: flex-start; flex-direction: column; }
   h1 { font-size: 36px; }
   .summary-grid { grid-template-columns: 1fr 1fr; gap: 9px; }
   .summary-card { min-height: 105px; padding: 13px; }

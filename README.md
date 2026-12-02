@@ -76,7 +76,8 @@ Las llamadas solo envían la descripción al proveedor al configurar la clave. L
 - Backend Node.js con PostgreSQL administrado en producción/Neon o SQLite para desarrollo local; balances en centavos enteros y transacciones para gastos.
 - Registro e inicio de sesión con contraseñas `scrypt`; JWT firmado HS256 con expiración de una hora y revocación al cerrar sesión.
 - Los viajes requieren pertenencia validada por el backend. El pagador se obtiene de la membresía asociada a la cuenta autenticada; se ignora cualquier `payer_id` enviado por el cliente.
+- Al crear un viaje, la cuenta activa se agrega automáticamente; el formulario solicita solo los demás integrantes. La vista «Mis viajes» permite volver al listado y abrir cualquier viaje de la cuenta.
 - Códigos de invitación aleatorios de 128 bits para asociar cuentas a integrantes de un viaje.
 - TLS 1.3 obligatorio cuando se configura HTTPS; el modo HTTP solo puede exponerse a loopback.
 - No procesa pagos ni transferencias reales. Las cotizaciones entre ARS, USD y EUR se ingresan manualmente.
-- La aplicación todavía no está desplegada públicamente; falta configurar el hosting y verificar la URL pública.
+- La aplicación puede desplegarse como servicio web en Render y usar PostgreSQL administrado en Neon; los servicios gratuitos pueden suspenderse tras períodos de inactividad.
