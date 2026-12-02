@@ -1,6 +1,7 @@
 'use strict';
 
 const elements = {
+  brandHomeLink: document.getElementById('brandHomeLink'),
   authPanel: document.getElementById('authPanel'),
   authTitle: document.getElementById('authTitle'),
   authForm: document.getElementById('authForm'),
@@ -430,6 +431,24 @@ async function loadTrip(tripId) {
   renderDashboard();
   setError(elements.formError, '');
 }
+
+elements.brandHomeLink.addEventListener('click', async (event) => {
+  if (
+    event.button !== 0
+    || event.metaKey
+    || event.ctrlKey
+    || event.shiftKey
+    || event.altKey
+    || !currentUser
+  ) return;
+
+  event.preventDefault();
+  try {
+    await loadTrips();
+  } catch (error) {
+    setError(elements.homeError, error.message);
+  }
+});
 
 function resetExpenseForm() {
   elements.expenseForm.reset();
