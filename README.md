@@ -5,7 +5,7 @@ Aplicación web para registrar gastos de viaje, consultar balances y proponer un
 ## Requisitos
 
 - Node.js 22.5 o superior.
-- `npm install` para instalar la dependencia `jose` usada por JWT.
+- `npm install` para instalar las dependencias.
 
 ## Ejecutar en Windows
 
@@ -16,7 +16,9 @@ npm install
 npm start
 ```
 
-Abrí `http://127.0.0.1:4173`. El servidor HTTP sin TLS solo escucha en loopback. Creá una cuenta (contraseña de 12 a 128 caracteres), luego creá un viaje e invitá a otras cuentas con el código que muestra el panel. La base `tripsplitter.sqlite` se crea localmente y está excluida de Git; los viajes antiguos sin cuenta asociada no se muestran a usuarios autenticados.
+Abrí `http://127.0.0.1:4173`. Sin `DATABASE_URL`, la app usa `tripsplitter.sqlite` local; si existe `.env.local` con las variables de Neon, conecta PostgreSQL y aplica las migraciones versionadas de `migrations/` al iniciar. La aplicación usa la URL agrupada (`DATABASE_URL`) para las consultas y la URL directa (`DATABASE_URL_UNPOOLED`) para las migraciones. Los archivos de entorno y la base SQLite están excluidos de Git.
+
+Creá una cuenta (contraseña de 12 a 128 caracteres), luego creá un viaje e invitá a otras cuentas con el código que muestra el panel. La app no copia datos de SQLite a Neon automáticamente.
 
 Para limpiar el entorno de demo, detené el servidor y borrá únicamente `tripsplitter.sqlite` y sus archivos `-shm` / `-wal`, si existen.
 
@@ -39,23 +41,23 @@ El servidor negocia exclusivamente TLS 1.3 cuando se configuran ambos archivos. 
 npm test
 ```
 
-Las pruebas usan SQLite en memoria y verifican registro/login, autorización por viaje, revocación de sesión, derivación del pagador desde el JWT, migración de viajes existentes, rate limiting, validaciones contables, escrituras concurrentes y fallback cuando la IA no está configurada.
+`npm run build` verifica la sintaxis de los scripts del servidor y el frontend. Las pruebas usan SQLite en memoria y verifican registro/login, autorización por viaje, revocación de sesión, derivación del pagador desde el JWT, migración de viajes existentes, rate limiting, validaciones contables, escrituras concurrentes y fallback cuando la IA no está configurada.
 
 ## Configuración de producción
 
-El servidor falla al iniciar en `NODE_ENV=production` si falta un secreto JWT de al menos 32 bytes o cualquiera de los archivos TLS. Configurá los valores en el gestor de secretos/entorno del hosting, nunca en el repositorio:
+El servidor falla al iniciar en `NODE_ENV=production` si falta un secreto JWT de al menos 32 bytes. Para terminar TLS directamente en Node, configurá ambos archivos de certificado; en un hosting que termina HTTPS en un proxy confiable (por ejemplo Render), configurá `TRUST_PROXY=true` y no expongas el puerto de la app directamente a Internet. Guardá los valores en el gestor de secretos/entorno del hosting, nunca en el repositorio:
 
 ```powershell
 $env:NODE_ENV = "production"
 $env:HOST = "0.0.0.0"
 $env:JWT_SECRET = "<secreto aleatorio de al menos 32 bytes>"
-$env:TLS_CERT_PATH = "<ruta al certificado>"
-$env:TLS_KEY_PATH = "<ruta a la clave privada>"
-$env:DB_PATH = "<ruta persistente de la base>"
+$env:DATABASE_URL = "<URL agrupada de Neon>"
+$env:DATABASE_URL_UNPOOLED = "<URL directa de Neon para migraciones>"
+$env:TRUST_PROXY = "true"
 npm start
 ```
 
-`.env.example` documenta los nombres de las variables, pero el servidor no carga archivos `.env` automáticamente. En producción aún se requiere reemplazar SQLite por PostgreSQL administrado y operar un proxy/hosting, backups, monitoreo y rate limiting distribuido. El limitador actual es en memoria por proceso y no sustituye un control perimetral.
+`.env.example` documenta los nombres de las variables; en desarrollo el servidor carga `.env.local` y `.env`, sin sobrescribir variables ya definidas en el entorno. En producción, el hosting debe mantener las variables secretas privadas y terminar HTTPS. El limitador actual es en memoria por proceso y no sustituye un control perimetral.
 
 ## IA opcional
 
@@ -71,10 +73,10 @@ Las llamadas solo envían la descripción al proveedor al configurar la clave. L
 
 ## Estado y alcance
 
-- Backend Node.js y persistencia SQLite; balances en centavos enteros y transacciones para gastos.
+- Backend Node.js con PostgreSQL administrado en producción/Neon o SQLite para desarrollo local; balances en centavos enteros y transacciones para gastos.
 - Registro e inicio de sesión con contraseñas `scrypt`; JWT firmado HS256 con expiración de una hora y revocación al cerrar sesión.
 - Los viajes requieren pertenencia validada por el backend. El pagador se obtiene de la membresía asociada a la cuenta autenticada; se ignora cualquier `payer_id` enviado por el cliente.
 - Códigos de invitación aleatorios de 128 bits para asociar cuentas a integrantes de un viaje.
 - TLS 1.3 obligatorio cuando se configura HTTPS; el modo HTTP solo puede exponerse a loopback.
 - No procesa pagos ni transferencias reales. Las cotizaciones entre ARS, USD y EUR se ingresan manualmente.
-- La aplicación todavía no está desplegada públicamente; la migración a PostgreSQL y el hosting quedan pendientes.
+- La aplicación todavía no está desplegada públicamente; falta configurar el hosting y verificar la URL pública.

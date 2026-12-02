@@ -7,10 +7,15 @@
     "node": ">=22.5.0"
   },
   "scripts": {
+    "build": "node --check server.js && node --check app.js",
     "start": "node server.js",
     "test": "node --test"
   },
   "dependencies": {
-    "jose": "^6.1.0"
+    "@neon/config": "^1.14.14",
+    "@neon/env": "^2.1.17",
+    "dotenv": "^18.0.10",
+    "jose": "^6.1.0",
+    "pg": "^8.23.1"
   }
 }

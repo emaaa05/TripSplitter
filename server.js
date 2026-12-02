@@ -6,7 +6,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { DatabaseSync } = require('node:sqlite');
+const { Client, Pool } = require('pg');
+const dotenv = require('dotenv');
 
 const ROOT = __dirname;
 const MAX_BODY_BYTES = 16 * 1024;
@@ -101,10 +104,10 @@ async function authenticateRequest(req, db, secret) {
     throw new HttpError(401, 'INVALID_TOKEN', 'La sesión no es válida. Iniciá sesión nuevamente.');
   }
 
-  const user = db.prepare(`
+  const user = await db.get(`
     SELECT id, display_name, email, token_version
     FROM users WHERE id = ?
-  `).get(payload.sub);
+  `, [payload.sub]);
   if (!user || user.token_version !== payload.ver) {
     throw new HttpError(401, 'INVALID_TOKEN', 'La sesión venció o fue cerrada. Iniciá sesión nuevamente.');
   }
@@ -171,11 +174,53 @@ function calculateSettlements(members) {
   return settlements;
 }
 
+function createSqliteStore(rawDb) {
+  const transactionContext = new AsyncLocalStorage();
+  let queue = Promise.resolve();
+  const serialize = (operation) => {
+    const result = queue.then(operation);
+    queue = result.catch(() => {});
+    return result;
+  };
+  const execute = (operation) => transactionContext.getStore() === rawDb
+    ? Promise.resolve(operation())
+    : serialize(operation);
+  const store = {
+    dialect: 'sqlite',
+    get(sql, values = []) {
+      return execute(() => rawDb.prepare(sql).get(...values));
+    },
+    all(sql, values = []) {
+      return execute(() => rawDb.prepare(sql).all(...values));
+    },
+    run(sql, values = []) {
+      return execute(() => rawDb.prepare(sql).run(...values));
+    },
+    transaction(callback) {
+      return serialize(async () => {
+        rawDb.exec('BEGIN IMMEDIATE');
+        try {
+          const result = await transactionContext.run(rawDb, () => callback(store));
+          rawDb.exec('COMMIT');
+          return result;
+        } catch (error) {
+          rawDb.exec('ROLLBACK');
+          throw error;
+        }
+      });
+    },
+    close() {
+      return serialize(() => rawDb.close());
+    }
+  };
+  return store;
+}
+
 function createDatabase(dbPath) {
-  const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  if (dbPath !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
-  db.exec(`
+  const rawDb = new DatabaseSync(dbPath);
+  rawDb.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  if (dbPath !== ':memory:') rawDb.exec('PRAGMA journal_mode = WAL;');
+  rawDb.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       display_name TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 40),
@@ -218,13 +263,13 @@ function createDatabase(dbPath) {
       PRIMARY KEY (expense_id, member_id)
     ) STRICT;
   `);
-  if (!db.prepare('PRAGMA table_info(trips)').all().some((column) => column.name === 'invite_code')) {
-    db.exec('ALTER TABLE trips ADD COLUMN invite_code TEXT');
+  if (!rawDb.prepare('PRAGMA table_info(trips)').all().some((column) => column.name === 'invite_code')) {
+    rawDb.exec('ALTER TABLE trips ADD COLUMN invite_code TEXT');
   }
-  if (!db.prepare('PRAGMA table_info(members)').all().some((column) => column.name === 'user_id')) {
-    db.exec('ALTER TABLE members ADD COLUMN user_id TEXT REFERENCES users(id)');
+  if (!rawDb.prepare('PRAGMA table_info(members)').all().some((column) => column.name === 'user_id')) {
+    rawDb.exec('ALTER TABLE members ADD COLUMN user_id TEXT REFERENCES users(id)');
   }
-  db.exec(`
+  rawDb.exec(`
     UPDATE trips SET invite_code = upper(hex(randomblob(16)))
       WHERE invite_code IS NULL OR length(invite_code) != 32;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_invite_code ON trips(invite_code);
@@ -232,7 +277,133 @@ function createDatabase(dbPath) {
       WHERE user_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_members_user_id ON members(user_id);
   `);
-  return db;
+  return rawDb;
+}
+
+function postgresSql(sql) {
+  let index = 0;
+  return sql.replace(/\?/g, () => `$${++index}`);
+}
+
+function postgresConnectionString(connectionString) {
+  const parsed = new URL(connectionString);
+  const sslMode = parsed.searchParams.get('sslmode');
+  if (sslMode && ['prefer', 'require', 'verify-ca'].includes(sslMode.toLowerCase())) {
+    parsed.searchParams.set('sslmode', 'verify-full');
+  }
+  return parsed.toString();
+}
+
+function normalizePostgresResult(result) {
+  for (const field of result.fields) {
+    if (field.dataTypeID !== 20) continue;
+    for (const row of result.rows) {
+      const value = row[field.name];
+      if (value === null || value === undefined) continue;
+      const number = Number(value);
+      if (!Number.isSafeInteger(number)) {
+        throw new RangeError(`PostgreSQL integer field "${field.name}" exceeds the safe integer range.`);
+      }
+      row[field.name] = number;
+    }
+  }
+  return result.rows;
+}
+
+async function createPostgresDatabase(connectionString, migrationConnectionString = connectionString) {
+  if (!connectionString) throw new Error('DATABASE_URL es obligatoria para PostgreSQL.');
+  const migrationClient = new Client({ connectionString: postgresConnectionString(migrationConnectionString) });
+  await migrationClient.connect();
+  try {
+    await migrationClient.query('SELECT pg_advisory_lock(731884201)');
+    await migrationClient.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        filename TEXT PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )
+    `);
+    const migrationDirectory = path.join(ROOT, 'migrations');
+    const migrations = fs.readdirSync(migrationDirectory)
+      .filter((name) => /^\d+_[a-z0-9_-]+\.sql$/i.test(name))
+      .sort();
+    for (const filename of migrations) {
+      const applied = await migrationClient.query(
+        'SELECT 1 FROM schema_migrations WHERE filename = $1',
+        [filename]
+      );
+      if (applied.rowCount) continue;
+      const sql = fs.readFileSync(path.join(migrationDirectory, filename), 'utf8');
+      await migrationClient.query('BEGIN');
+      try {
+        await migrationClient.query(sql);
+        await migrationClient.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [filename]);
+        await migrationClient.query('COMMIT');
+      } catch (error) {
+        await migrationClient.query('ROLLBACK');
+        throw error;
+      }
+    }
+  } finally {
+    try {
+      await migrationClient.query('SELECT pg_advisory_unlock(731884201)');
+    } finally {
+      await migrationClient.end();
+    }
+  }
+
+  const pool = new Pool({
+    connectionString: postgresConnectionString(connectionString),
+    max: 5,
+    connectionTimeoutMillis: 10000,
+    idleTimeoutMillis: 10000
+  });
+  const query = async (client, sql, values = []) => {
+    const result = await client.query(postgresSql(sql), values);
+    return normalizePostgresResult(result);
+  };
+  const makeTransactionStore = (client) => ({
+    get: async (sql, values) => (await query(client, sql, values))[0],
+    all: (sql, values) => query(client, sql, values),
+    run: async (sql, values) => {
+      await query(client, sql, values);
+    }
+  });
+  const store = {
+    dialect: 'postgres',
+    async get(sql, values = []) {
+      return (await query(pool, sql, values))[0];
+    },
+    all(sql, values = []) {
+      return query(pool, sql, values);
+    },
+    async run(sql, values = []) {
+      await query(pool, sql, values);
+    },
+    async transaction(callback) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await callback(makeTransactionStore(client));
+        await client.query('COMMIT');
+        return result;
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+    close() {
+      return pool.end();
+    }
+  };
+  try {
+    await store.get('SELECT 1 AS connected');
+  } catch (error) {
+    await store.close();
+    throw error;
+  }
+  return store;
 }
 
 function seedDemoData(db) {
@@ -312,42 +483,42 @@ function seedDemoData(db) {
   }
 }
 
-function listTrips(db, userId) {
-  return db.prepare(`
+async function listTrips(db, userId) {
+  return db.all(`
     SELECT t.id, t.name, t.currency, t.invite_code, mine.id AS current_member_id,
            COUNT(m.id) AS member_count
     FROM trips t
     JOIN members mine ON mine.trip_id = t.id AND mine.user_id = ?
     LEFT JOIN members m ON m.trip_id = t.id
-    GROUP BY t.id, mine.id ORDER BY t.created_at
-  `).all(userId);
+    GROUP BY t.id, mine.id ORDER BY t.created_at, t.id
+  `, [userId]);
 }
 
-function getMemberId(db, tripId, userId) {
-  const member = db.prepare('SELECT id FROM members WHERE trip_id = ? AND user_id = ?').get(tripId, userId);
+async function getMemberId(db, tripId, userId) {
+  const member = await db.get('SELECT id FROM members WHERE trip_id = ? AND user_id = ?', [tripId, userId]);
   if (!member) throw new HttpError(404, 'TRIP_NOT_FOUND', 'No encontramos ese viaje.');
   return member.id;
 }
 
-function getTripOverview(db, tripId, userId) {
-  const currentMemberId = getMemberId(db, tripId, userId);
-  const trip = db.prepare('SELECT id, name, currency, invite_code, created_at FROM trips WHERE id = ?').get(tripId);
+async function getTripOverview(db, tripId, userId) {
+  const currentMemberId = await getMemberId(db, tripId, userId);
+  const trip = await db.get('SELECT id, name, currency, invite_code, created_at FROM trips WHERE id = ?', [tripId]);
   if (!trip) throw new HttpError(404, 'TRIP_NOT_FOUND', 'No encontramos ese viaje.');
 
-  const members = db.prepare('SELECT id, name FROM members WHERE trip_id = ? ORDER BY created_at, name').all(tripId)
+  const members = (await db.all('SELECT id, name FROM members WHERE trip_id = ? ORDER BY created_at, name', [tripId]))
     .map((member) => ({ ...member, spent_cents: 0, consumed_cents: 0, net_cents: 0 }));
   const byId = new Map(members.map((member) => [member.id, member]));
-  const expenses = db.prepare(`
+  const expenses = await db.all(`
     SELECT id, concept, original_amount_cents, original_currency, exchange_rate_micros,
            amount_cents, payer_id, created_at
-    FROM expenses WHERE trip_id = ? ORDER BY created_at DESC, rowid DESC
-  `).all(tripId);
-  const allShares = db.prepare(`
+    FROM expenses WHERE trip_id = ? ORDER BY created_at DESC, id DESC
+  `, [tripId]);
+  const allShares = await db.all(`
     SELECT es.expense_id, es.member_id, es.amount_cents, m.name AS member_name
     FROM expense_shares es JOIN members m ON m.id = es.member_id
     JOIN expenses e ON e.id = es.expense_id
     WHERE e.trip_id = ?
-  `).all(tripId);
+  `, [tripId]);
   const sharesByExpense = new Map();
   for (const share of allShares) {
     const member = byId.get(share.member_id);
@@ -455,7 +626,7 @@ async function registerUser(db, body, jwtSecret) {
   const displayName = assertText(body.name, 'El nombre', 40);
   const email = assertEmail(body.email);
   const password = assertPassword(body.password);
-  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
+  if (await db.get('SELECT 1 FROM users WHERE email = ?', [email])) {
     throw new HttpError(409, 'EMAIL_ALREADY_REGISTERED', 'Ese correo ya tiene una cuenta. Iniciá sesión.');
   }
 
@@ -467,19 +638,19 @@ async function registerUser(db, body, jwtSecret) {
     token_version: 0
   };
   try {
-    db.prepare(`
+    await db.run(`
       INSERT INTO users (id, display_name, email, password_salt, password_hash, token_version, created_at)
       VALUES (?, ?, ?, ?, ?, 0, ?)
-    `).run(
+    `, [
       user.id,
       user.display_name,
       user.email,
       salt.toString('base64url'),
       hash.toString('base64url'),
       new Date().toISOString()
-    );
+    ]);
   } catch (error) {
-    if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
+    if (await db.get('SELECT 1 FROM users WHERE email = ?', [email])) {
       throw new HttpError(409, 'EMAIL_ALREADY_REGISTERED', 'Ese correo ya tiene una cuenta. Iniciá sesión.');
     }
     throw error;
@@ -492,10 +663,10 @@ async function loginUser(db, body, jwtSecret) {
   if (typeof body.password !== 'string' || body.password.length > 128) {
     throw new HttpError(401, 'INVALID_CREDENTIALS', 'Correo o contraseña incorrectos.');
   }
-  const stored = db.prepare(`
+  const stored = await db.get(`
     SELECT id, display_name, email, password_salt, password_hash, token_version
     FROM users WHERE email = ?
-  `).get(email);
+  `, [email]);
   const salt = stored ? Buffer.from(stored.password_salt, 'base64url') : DUMMY_SALT;
   const expectedHash = stored ? Buffer.from(stored.password_hash, 'base64url') : DUMMY_HASH;
   const validPassword = await verifyPassword(body.password, salt, expectedHash);
@@ -508,7 +679,7 @@ async function loginUser(db, body, jwtSecret) {
   };
 }
 
-function createTrip(db, body, user) {
+async function createTrip(db, body, user) {
   const name = assertText(body.name, 'El nombre del viaje', 80);
   if (name.length < 2) throw new HttpError(400, 'INVALID_TRIP_NAME', 'El nombre del viaje debe tener al menos dos caracteres.');
   const currency = assertCurrency(body.currency);
@@ -530,63 +701,65 @@ function createTrip(db, body, user) {
   const id = crypto.randomUUID();
   const inviteCode = crypto.randomBytes(16).toString('hex').toUpperCase();
   const now = new Date().toISOString();
-  const insertTrip = db.prepare('INSERT INTO trips (id, name, currency, invite_code, created_at) VALUES (?, ?, ?, ?, ?)');
-  const insertMember = db.prepare('INSERT INTO members (id, trip_id, name, user_id, created_at) VALUES (?, ?, ?, ?, ?)');
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    insertTrip.run(id, name, currency, inviteCode, now);
+  await db.transaction(async (tx) => {
+    await tx.run('INSERT INTO trips (id, name, currency, invite_code, created_at) VALUES (?, ?, ?, ?, ?)', [
+      id, name, currency, inviteCode, now
+    ]);
     for (const memberName of names) {
       const owner = memberName.toLocaleLowerCase('es') === ownerName;
-      insertMember.run(crypto.randomUUID(), id, memberName, owner ? user.id : null, now);
+      await tx.run('INSERT INTO members (id, trip_id, name, user_id, created_at) VALUES (?, ?, ?, ?, ?)', [
+        crypto.randomUUID(), id, memberName, owner ? user.id : null, now
+      ]);
     }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
   return getTripOverview(db, id, user.id);
 }
 
-function joinTrip(db, body, user) {
+async function joinTrip(db, body, user) {
   const inviteCode = assertText(body.invite_code, 'El código de invitación', 32).toUpperCase();
   if (!/^[A-F0-9]{32}$/.test(inviteCode)) {
     throw new HttpError(400, 'INVALID_INVITE_CODE', 'El código de invitación no tiene el formato esperado.');
   }
-  const trip = db.prepare('SELECT id FROM trips WHERE invite_code = ?').get(inviteCode);
+  const trip = await db.get('SELECT id FROM trips WHERE invite_code = ?', [inviteCode]);
   if (!trip) throw new HttpError(404, 'INVITE_NOT_FOUND', 'No encontramos un viaje con ese código.');
-  const existingMembership = db.prepare('SELECT id FROM members WHERE trip_id = ? AND user_id = ?').get(trip.id, user.id);
+  const existingMembership = await db.get('SELECT id FROM members WHERE trip_id = ? AND user_id = ?', [trip.id, user.id]);
   if (existingMembership) return getTripOverview(db, trip.id, user.id);
 
-  const name = db.prepare('SELECT id, user_id FROM members WHERE trip_id = ? AND name = ? COLLATE NOCASE')
-    .get(trip.id, user.display_name);
+  const name = await db.get(
+    'SELECT id, user_id FROM members WHERE trip_id = ? AND lower(name) = lower(?)',
+    [trip.id, user.display_name]
+  );
   if (name && name.user_id) {
     throw new HttpError(409, 'MEMBER_ALREADY_LINKED', 'Ese nombre ya está asociado a otra cuenta. Pedile al organizador que te agregue con otro nombre.');
   }
-  const memberCount = db.prepare('SELECT COUNT(*) AS count FROM members WHERE trip_id = ?').get(trip.id).count;
+  const memberCount = (await db.get('SELECT COUNT(*) AS count FROM members WHERE trip_id = ?', [trip.id])).count;
   if (!name && memberCount >= 20) {
     throw new HttpError(409, 'TRIP_FULL', 'El viaje ya tiene el máximo de 20 integrantes.');
   }
 
-  db.exec('BEGIN IMMEDIATE');
   try {
-    if (name) {
-      db.prepare('UPDATE members SET user_id = ? WHERE id = ? AND user_id IS NULL').run(user.id, name.id);
-    } else {
-      db.prepare('INSERT INTO members (id, trip_id, name, user_id, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(crypto.randomUUID(), trip.id, user.display_name, user.id, new Date().toISOString());
-    }
-    db.exec('COMMIT');
+    await db.transaction(async (tx) => {
+      if (name) {
+        await tx.run('UPDATE members SET user_id = ? WHERE id = ? AND user_id IS NULL', [user.id, name.id]);
+      } else {
+        await tx.run('INSERT INTO members (id, trip_id, name, user_id, created_at) VALUES (?, ?, ?, ?, ?)', [
+          crypto.randomUUID(), trip.id, user.display_name, user.id, new Date().toISOString()
+        ]);
+      }
+    });
   } catch (error) {
-    db.exec('ROLLBACK');
+    if (await db.get('SELECT 1 FROM members WHERE trip_id = ? AND user_id = ?', [trip.id, user.id])) {
+      return getTripOverview(db, trip.id, user.id);
+    }
     throw error;
   }
   return getTripOverview(db, trip.id, user.id);
 }
 
-function createExpense(db, tripId, body, user) {
-  const trip = db.prepare('SELECT id, currency FROM trips WHERE id = ?').get(tripId);
+async function createExpense(db, tripId, body, user) {
+  const trip = await db.get('SELECT id, currency FROM trips WHERE id = ?', [tripId]);
   if (!trip) throw new HttpError(404, 'TRIP_NOT_FOUND', 'No encontramos ese viaje.');
-  const payerId = getMemberId(db, tripId, user.id);
+  const payerId = await getMemberId(db, tripId, user.id);
 
   const concept = assertText(body.concept, 'El concepto', 100);
   const originalAmountCents = parseDecimalToCents(body.amount, 'El importe');
@@ -605,7 +778,7 @@ function createExpense(db, tripId, body, user) {
   if (new Set(participantIds).size !== participantIds.length) {
     throw new HttpError(400, 'DUPLICATE_PARTICIPANT', 'No se puede incluir dos veces al mismo integrante.');
   }
-  const memberRows = db.prepare('SELECT id FROM members WHERE trip_id = ?').all(tripId);
+  const memberRows = await db.all('SELECT id FROM members WHERE trip_id = ?', [tripId]);
   const validIds = new Set(memberRows.map((member) => member.id));
   if (participantIds.some((id) => !validIds.has(id))) {
     throw new HttpError(400, 'MEMBER_OUTSIDE_TRIP', 'Los participantes deben pertenecer a este viaje.');
@@ -642,22 +815,18 @@ function createExpense(db, tripId, body, user) {
 
   const now = new Date().toISOString();
   const expenseId = crypto.randomUUID();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    db.prepare(`
+  await db.transaction(async (tx) => {
+    await tx.run(`
       INSERT INTO expenses
         (id, trip_id, concept, original_amount_cents, original_currency, exchange_rate_micros, amount_cents, payer_id, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      expenseId, tripId, concept, originalAmountCents, originalCurrency, rateMicros, amountCents, payerId, now
-    );
-    const insertShare = db.prepare('INSERT INTO expense_shares (expense_id, member_id, amount_cents) VALUES (?, ?, ?)');
-    for (const share of shares) insertShare.run(expenseId, share.memberId, share.amountCents);
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+    `, [expenseId, tripId, concept, originalAmountCents, originalCurrency, rateMicros, amountCents, payerId, now]);
+    for (const share of shares) {
+      await tx.run('INSERT INTO expense_shares (expense_id, member_id, amount_cents) VALUES (?, ?, ?)', [
+        expenseId, share.memberId, share.amountCents
+      ]);
+    }
+  });
   return getTripOverview(db, tripId, user.id);
 }
 
@@ -771,13 +940,14 @@ function applySecurityHeaders(res, secure) {
 }
 
 function createServer(options) {
-  const { db } = options;
+  const db = options.db.dialect ? options.db : createSqliteStore(options.db);
   const jwtSecret = Buffer.isBuffer(options.jwtSecret)
     ? options.jwtSecret
     : Buffer.from(options.jwtSecret || crypto.randomBytes(32));
   const apiKey = options.aiApiKey;
   const model = options.aiModel || 'gpt-4o-mini';
-  const secure = Boolean(options.tlsKey && options.tlsCert);
+  const tlsEnabled = Boolean(options.tlsKey && options.tlsCert);
+  const secure = tlsEnabled || options.trustProxy === true;
   if (Boolean(options.tlsKey) !== Boolean(options.tlsCert)) {
     throw new Error('TLS_KEY_PATH y TLS_CERT_PATH deben configurarse juntos.');
   }
@@ -801,6 +971,7 @@ function createServer(options) {
 
     try {
       if (req.method === 'GET' && url.pathname === '/api/health') {
+        await db.get('SELECT 1 AS connected');
         return sendJson(res, 200, { status: 'ok', mode: secure ? 'https' : 'local-http' });
       }
       const remoteAddress = req.socket.remoteAddress || 'unknown';
@@ -834,28 +1005,28 @@ function createServer(options) {
         return sendJson(res, 200, { user: publicUser(user) });
       }
       if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
-        db.prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?').run(user.id);
+        await db.run('UPDATE users SET token_version = token_version + 1 WHERE id = ?', [user.id]);
         return sendJson(res, 200, { status: 'signed_out' });
       }
       if (req.method === 'GET' && url.pathname === '/api/trips') {
-        return sendJson(res, 200, { trips: listTrips(db, user.id) });
+        return sendJson(res, 200, { trips: await listTrips(db, user.id) });
       }
       if (req.method === 'POST' && url.pathname === '/api/trips') {
-        const created = createTrip(db, await readJsonBody(req), user);
+        const created = await createTrip(db, await readJsonBody(req), user);
         return sendJson(res, 201, created);
       }
       if (req.method === 'POST' && url.pathname === '/api/trips/join') {
         rateLimit(limits, `join:${user.id}:${remoteAddress}`, 10, 15 * 60 * 1000);
-        const joined = joinTrip(db, await readJsonBody(req), user);
+        const joined = await joinTrip(db, await readJsonBody(req), user);
         return sendJson(res, 200, joined);
       }
       const tripMatch = url.pathname.match(/^\/api\/trips\/([a-z0-9-]+)$/i);
       if (req.method === 'GET' && tripMatch) {
-        return sendJson(res, 200, getTripOverview(db, tripMatch[1], user.id));
+        return sendJson(res, 200, await getTripOverview(db, tripMatch[1], user.id));
       }
       const expenseMatch = url.pathname.match(/^\/api\/trips\/([a-z0-9-]+)\/expenses$/i);
       if (req.method === 'POST' && expenseMatch) {
-        const created = createExpense(db, expenseMatch[1], await readJsonBody(req), user);
+        const created = await createExpense(db, expenseMatch[1], await readJsonBody(req), user);
         return sendJson(res, 201, created);
       }
       if (req.method === 'POST' && url.pathname === '/api/ai/parse-expense') {
@@ -885,7 +1056,7 @@ function createServer(options) {
       else res.destroy();
     }
   };
-  if (secure) {
+  if (tlsEnabled) {
     return https.createServer({
       key: options.tlsKey,
       cert: options.tlsCert,
@@ -897,44 +1068,57 @@ function createServer(options) {
 }
 
 if (require.main === module) {
-  const host = process.env.HOST || '127.0.0.1';
-  const configuredSecret = process.env.JWT_SECRET;
-  const hasTlsCert = Boolean(process.env.TLS_CERT_PATH);
-  const hasTlsKey = Boolean(process.env.TLS_KEY_PATH);
-  if (process.env.NODE_ENV === 'production' && (!configuredSecret || Buffer.byteLength(configuredSecret) < 32)) {
-    throw new Error('En producción, JWT_SECRET debe contener al menos 32 bytes aleatorios.');
-  }
-  if (process.env.NODE_ENV === 'production' && (!hasTlsCert || !hasTlsKey)) {
-    throw new Error('En producción, configurá TLS_CERT_PATH y TLS_KEY_PATH para exigir TLS 1.3.');
-  }
-  if (hasTlsCert !== hasTlsKey) throw new Error('TLS_CERT_PATH y TLS_KEY_PATH deben configurarse juntos.');
-  if (host !== '127.0.0.1' && host !== '::1' && !hasTlsCert) {
-    throw new Error('Solo se permite exponer el servidor si TLS está configurado.');
-  }
+  dotenv.config({ path: path.join(ROOT, '.env.local'), quiet: true });
+  dotenv.config({ path: path.join(ROOT, '.env'), quiet: true });
+  const start = async () => {
+    const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
+    const configuredSecret = process.env.JWT_SECRET;
+    const hasTlsCert = Boolean(process.env.TLS_CERT_PATH);
+    const hasTlsKey = Boolean(process.env.TLS_KEY_PATH);
+    const trustProxy = process.env.TRUST_PROXY === 'true';
+    if (process.env.NODE_ENV === 'production' && (!configuredSecret || Buffer.byteLength(configuredSecret) < 32)) {
+      throw new Error('En producción, JWT_SECRET debe contener al menos 32 bytes aleatorios.');
+    }
+    if (process.env.NODE_ENV === 'production' && (!hasTlsCert || !hasTlsKey) && !trustProxy) {
+      throw new Error('En producción, configurá TLS local o TRUST_PROXY=true detrás de un proxy HTTPS confiable.');
+    }
+    if (hasTlsCert !== hasTlsKey) throw new Error('TLS_CERT_PATH y TLS_KEY_PATH deben configurarse juntos.');
+    if (host !== '127.0.0.1' && host !== '::1' && !hasTlsCert && !trustProxy) {
+      throw new Error('Solo se permite exponer el servidor con TLS o detrás de un proxy HTTPS confiable.');
+    }
 
-  const dbPath = process.env.DB_PATH || path.join(ROOT, 'tripsplitter.sqlite');
-  const db = createDatabase(dbPath);
-  const server = createServer({
-    db,
-    jwtSecret: configuredSecret || crypto.randomBytes(32),
-    tlsCert: hasTlsCert ? fs.readFileSync(process.env.TLS_CERT_PATH) : undefined,
-    tlsKey: hasTlsKey ? fs.readFileSync(process.env.TLS_KEY_PATH) : undefined,
-    aiApiKey: process.env.OPENAI_API_KEY,
-    aiModel: process.env.OPENAI_MODEL
-  });
-  const port = Number(process.env.PORT || 4173);
-  const scheme = hasTlsCert ? 'https' : 'http';
-  server.listen(port, host, () => {
-    console.log(`TripSplitter disponible en ${scheme}://${host}:${port}`);
-    console.log(`Base local: ${dbPath}`);
-    console.log(`JWT_SECRET: ${configuredSecret ? 'configurada desde entorno' : 'efímera para desarrollo local'}`);
-    console.log(`TLS 1.3: ${hasTlsCert ? 'activo y obligatorio' : 'desactivado; loopback local únicamente'}`);
-    console.log(`IA externa: ${process.env.OPENAI_API_KEY ? 'configurada' : 'no configurada; se ofrece carga manual'}`);
+    const dbPath = process.env.DB_PATH || path.join(ROOT, 'tripsplitter.sqlite');
+    const db = process.env.DATABASE_URL
+      ? await createPostgresDatabase(process.env.DATABASE_URL, process.env.DATABASE_URL_UNPOOLED)
+      : createSqliteStore(createDatabase(dbPath));
+    const server = createServer({
+      db,
+      jwtSecret: configuredSecret || crypto.randomBytes(32),
+      tlsCert: hasTlsCert ? fs.readFileSync(process.env.TLS_CERT_PATH) : undefined,
+      tlsKey: hasTlsKey ? fs.readFileSync(process.env.TLS_KEY_PATH) : undefined,
+      trustProxy,
+      aiApiKey: process.env.OPENAI_API_KEY,
+      aiModel: process.env.OPENAI_MODEL
+    });
+    const port = Number(process.env.PORT || 4173);
+    const scheme = hasTlsCert ? 'https' : trustProxy ? 'http detrás de HTTPS' : 'http';
+    server.listen(port, host, () => {
+      console.log(`TripSplitter disponible en ${scheme}://${host}:${port}`);
+      console.log(`Base de datos: ${db.dialect === 'postgres' ? 'PostgreSQL administrado' : dbPath}`);
+      console.log(`JWT_SECRET: ${configuredSecret ? 'configurada desde entorno' : 'efímera para desarrollo local'}`);
+      console.log(`TLS 1.3: ${hasTlsCert ? 'activo y obligatorio' : trustProxy ? 'terminado por proxy confiable' : 'desactivado; loopback local únicamente'}`);
+      console.log(`IA externa: ${process.env.OPENAI_API_KEY ? 'configurada' : 'no configurada; se ofrece carga manual'}`);
+    });
+  };
+  start().catch((error) => {
+    console.error('No se pudo iniciar TripSplitter:', error.message);
+    process.exitCode = 1;
   });
 }
 
 module.exports = {
   createDatabase,
+  createPostgresDatabase,
   createServer,
   hashPassword,
   verifyPassword,

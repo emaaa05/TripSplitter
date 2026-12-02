@@ -1,8 +1,12 @@
 node_modules/
 .env
+.env.*
+!.env.example
+.neon
 .certs/
 certs/*.pem
 tripsplitter.sqlite
 tripsplitter.sqlite-shm
 tripsplitter.sqlite-wal
 coverage/
+.neon
